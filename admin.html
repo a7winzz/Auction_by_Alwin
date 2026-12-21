@@ -2673,6 +2673,8 @@ async function pushNow(){
   const run=async()=>{
     setSync('busy');
     try{
+      const backed=await backupNow();
+      if(!backed){allow=false;return false}
       let q=sb.from('auction_state').update({payload:snapshot(),updated_at:new Date().toISOString(),updated_by:session.user.id}).eq('id',1);
       if(cloudUpdatedAt)q=q.eq('updated_at',cloudUpdatedAt);
       const {data,error}=await q.select('id,updated_at');
@@ -2760,7 +2762,7 @@ $g('g_b').onclick=login;
 [$g('g_e'),$g('g_p')].forEach(i=>i.addEventListener('keydown',e=>{if(e.key==='Enter')login()}));
 $g('lb_o').onclick=async()=>{try{const {error}=await sb.auth.signOut();if(error)setSync('err',error.message)}catch(e){setSync('err',e.message)}};
 $g('lb_s').onclick=requestPublish;
-$g('lb_c').onclick=async()=>{LIVE.no=null;LIVE.spinning=false;await requestPublish();toast('Clear-number request submitted','ok')};
+$g('lb_c').onclick=async()=>{LIVE.no=null;LIVE.spinning=false;await requestPublish()};
 sb.auth.onAuthStateChange((ev,s)=>{
   if(ev==='SIGNED_IN'||ev==='INITIAL_SESSION'||ev==='SIGNED_OUT')setTimeout(()=>onSession(s),0);
   else if(ev==='TOKEN_REFRESHED')session=s;
