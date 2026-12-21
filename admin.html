@@ -2736,7 +2736,11 @@ async function onSession(s){
 async function requestPublish(){
   if(!session||!cloudReadOK||!adminStateReady){setSync('err','Cloud data is not ready. Reconnect and reload.');return}
   if(!requestPublish.confirmed){
-    conf('Publish this browser to viewers?','This publishes the auction state currently open in this browser. The latest cloud version is protected against a simultaneous update. Make sure the player list and teams are correct.','Publish',async()=>{
+    const firstBackup=!adminUpdatedAt;
+    const warning=firstBackup
+      ?'No full admin backup exists in the cloud yet. This will create the first backup from THIS browser and publish its auction state. Only continue if this browser contains the correct tournament, teams and player registrations. Do not do this from a fresh or empty browser.'
+      :'This publishes the auction state currently open in this browser. The latest cloud version is protected against a simultaneous update. Make sure the player list and teams are correct.';
+    conf(firstBackup?'Create the first cloud backup?':'Publish this browser to viewers?',warning,'Publish',async()=>{
       requestPublish.confirmed=true;allow=true;allowBackup=true;
       const backed=await backupNow();if(!backed){allow=false;return}
       await pushNow();
