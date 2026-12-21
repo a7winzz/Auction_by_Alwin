@@ -221,7 +221,7 @@ sb.channel('auction-live')
   .subscribe(s=>{load.rt=s==='SUBSCRIBED';conn(s==='SUBSCRIBED',s==='SUBSCRIBED'?'Live':'Reconnecting…');if(s==='SUBSCRIBED')load()});
 render(null);
 load();
-setInterval(load,7000);
+setInterval(()=>{if(!load.rt)load()},15000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
 </script>
 </body>
