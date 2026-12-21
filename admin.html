@@ -6,7 +6,7 @@
 <title>Auction by Alwin</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Sora:wght@600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"></script>
 <style>
 :root{--bg:#eef2fb;--card:#fff;--ink:#0f1b3d;--mut:#64708f;--line:#e3e8f5;--tile:#f5f7fd;--blue:#2f55b5;--navy:#14234f;--red:#d63a3a;--green:#0a8a55;--sh:0 8px 28px rgba(20,35,79,.09);color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#0b1226;--card:#131d3a;--ink:#eaf0ff;--mut:#97a3c4;--line:#233057;--tile:#1a264d;--blue:#7ea2ff;--red:#ff7070;--green:#34d399;--sh:0 8px 28px rgba(0,0,0,.35);color-scheme:dark}}
@@ -460,7 +460,7 @@ const blank=()=>({no:'',name:'',amt:'',page:0});
 const fresh=()=>({budget:200000,wheelN:150,removed:[],pdfName:'',pdfPages:0,teams:Array.from({length:12},(_,i)=>({name:'Team '+(i+1),logo:'',players:Array.from({length:11},blank)}))});
 let S; try{S=JSON.parse(localStorage.getItem(KEY))||fresh()}catch(e){S=fresh()}
 const U={tab:'dash',sub:'players',page:1,team:null}; let pdf=null, TH={}, muted=false;
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('Storage full – logos may be too large','err')}try{window.pushSoon&&window.pushSoon()}catch(e){}};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('Storage full – logos may be too large','err')}try{window.backupSoon&&window.backupSoon();window.pushSoon&&window.pushSoon()}catch(e){}};
 const fmt=n=>'₹'+(Number(n)||0).toLocaleString('en-IN');
 const filled=p=>p.no||p.name||p.amt;
 const spent=t=>t.players.reduce((a,p)=>a+(+p.amt||0),0), bal=t=>S.budget-spent(t), cnt=t=>t.players.filter(filled).length;
@@ -2613,7 +2613,8 @@ document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('.bt
 const SB_URL='https://ygxuymzvimwxztowmyem.supabase.co',SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlneHV5bXp2aW13eHp0b3dteWVtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc1NzgyODgsImV4cCI6MjExMzE1NDI4OH0.NaVtYP_UfLaaEjLUq7pmzq1RA1VoQIT8QP6UW3kYRVU';
 const sb=supabase.createClient(SB_URL,SB_KEY,{auth:{persistSession:true,autoRefreshToken:true}});
 const LIVE=window.LIVE={no:null,spinning:false,uns:false};
-let session=null,_t=null,allow=false,cloud=null;
+let session=null,_t=null,_bt=null,allow=false,cloud=null,cloudUpdatedAt=null,cloudReadOK=false;
+let adminUpdatedAt=null,adminStateReady=false,allowBackup=false,backupChain=Promise.resolve(),pushChain=Promise.resolve(),authRun=0;
 const $g=id=>document.getElementById(id);
 
 /* what viewers are allowed to see */
@@ -2633,56 +2634,137 @@ function snapshot(){
   };
 }
 const activity=()=>S.teams.some(t=>cnt(t)>0)||uns().length>0||S.removed.length>0;
+function setSync(k,msg){
+  const b=$g('livebar');b.classList.remove('ok','err','busy');b.classList.add(k);
+  $g('lb_t').textContent=k==='ok'?'Live · synced '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}):k==='busy'?'Syncing…':('Sync problem'+(msg?': '+msg:''));
+}
 
-function setSync(k,msg){const b=$g('livebar');b.classList.remove('ok','err','busy');b.classList.add(k);
-  $g('lb_t').textContent=k==='ok'?'Live · synced '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'}):k==='busy'?'Syncing…':('Sync problem'+(msg?': '+msg:''))}
+/* Full admin state is stored in a separate admin-only table.
+   The public auction_state row contains only the viewer-safe snapshot. */
+async function backupNow(){
+  if(!session||!adminStateReady||(!adminUpdatedAt&&!allowBackup))return true;
+  const run=async()=>{
+    const payload={v:1,state:S};
+    try{
+      let q=sb.from('auction_admin_state').update({payload,updated_at:new Date().toISOString(),updated_by:session.user.id}).eq('id',1);
+      if(adminUpdatedAt)q=q.eq('updated_at',adminUpdatedAt);
+      else{
+        const ins=await sb.from('auction_admin_state').insert({id:1,payload,updated_by:session.user.id}).select('updated_at');
+        if(ins.error){setSync('err','Admin backup failed: '+ins.error.message);return false}
+        adminUpdatedAt=ins.data&&ins.data[0]&&ins.data[0].updated_at;allowBackup=false;return true;
+      }
+      const {data,error}=await q.select('updated_at');
+      if(error){setSync('err','Admin backup failed: '+error.message);return false}
+      if(!data||!data.length){adminStateReady=false;setSync('err','Admin backup changed in another browser. Reload before editing.');return false}
+      adminUpdatedAt=data[0].updated_at;return true;
+    }catch(e){setSync('err','Admin backup failed: '+(e.message||'network error'));return false}
+  };
+  backupChain=backupChain.then(run,run);return backupChain;
+}
+window.backupSoon=function(){
+  if(!session||!adminStateReady||(!adminUpdatedAt&&!allowBackup))return;
+  clearTimeout(_bt);_bt=setTimeout(()=>backupNow(),600);
+};
 
 async function pushNow(){
-  if(!session)return;
-  if(!allow&&cloud&&cloud.v===2&&cloud.sold>0&&!activity()){
-    if(!pushNow.asked){pushNow.asked=1;
-      conf('Overwrite live data?','Viewers currently see '+cloud.sold+' sold player(s), but this browser has no auction data. Overwriting will wipe the live view.','Overwrite',()=>{allow=true;pushNow()});}
-    setSync('err','blocked – this browser is empty');return}
-  setSync('busy');
-  const {data,error}=await sb.from('auction_state').update({payload:snapshot(),updated_at:new Date().toISOString(),updated_by:session.user.id}).eq('id',1).select('id');
-  if(error)return setSync('err',error.message);
-  if(!data||!data.length)return setSync('err','not allowed – is this the admin account?');
-  cloud=null;allow=true;setSync('ok')}
-window.pushSoon=function(){clearTimeout(_t);_t=setTimeout(pushNow,250)};
+  if(!session)return false;
+  if(!cloudReadOK){setSync('err','Cloud state not verified. Reconnect and reload first.');return false}
+  if(!allow){setSync('err','Press Sync now and confirm before publishing.');return false}
+  const run=async()=>{
+    setSync('busy');
+    try{
+      let q=sb.from('auction_state').update({payload:snapshot(),updated_at:new Date().toISOString(),updated_by:session.user.id}).eq('id',1);
+      if(cloudUpdatedAt)q=q.eq('updated_at',cloudUpdatedAt);
+      const {data,error}=await q.select('id,updated_at');
+      if(error){setSync('err',error.message);return false}
+      if(!data||!data.length){
+        allow=false;cloudReadOK=false;
+        setSync('err','Cloud changed in another browser. Reload and review before publishing.');
+        return false;
+      }
+      cloudUpdatedAt=data[0].updated_at;cloud=snapshot();pushNow.confirmed=true;setSync('ok');return true;
+    }catch(e){setSync('err',e.message||'Network error while publishing');return false}
+  };
+  pushChain=pushChain.then(run,run);return pushChain;
+}
+window.pushSoon=function(){
+  if(!session||!allow||!cloudReadOK)return;
+  clearTimeout(_t);_t=setTimeout(()=>pushNow(),500);
+};
 
-/* keep LIVE in step with the dashboard */
+/* Keep LIVE in step with the dashboard. */
 const w=(name,fn)=>{if(typeof window[name]==='function'){const o=window[name];window[name]=function(){return fn.call(this,o,arguments)}}};
 w('spin',function(o,a){const k=a[0]==='uns'?'uns':'main',was=WH[k].sp,r=o.apply(this,a);
   if(!was&&WH[k].sp){LIVE.spinning=true;LIVE.uns=k==='uns';pushSoon()}return r});
 w('result',function(o,a){LIVE.spinning=false;LIVE.no=+a[1];LIVE.uns=a[0]==='uns';pushSoon();return o.apply(this,a)});
 w('goCard',function(o,a){LIVE.spinning=false;LIVE.no=+a[0];pushSoon();return o.apply(this,a)});
-w('soldAnim',function(o,a){LIVE.spinning=false;LIVE.no=+a[0];return o.apply(this,a)});
+w('soldAnim',function(o,a){LIVE.spinning=false;LIVE.no=+a[0];pushSoon();return o.apply(this,a)});
 document.addEventListener('click',e=>{if(e.target.closest&&e.target.closest('#uns')){LIVE.spinning=false;LIVE.no=U.page}},true);
 
-/* login gate */
+/* Login and safe cloud bootstrap. Do not publish anything during login. */
 async function showGate(on){$g('gate').classList.toggle('on',on);$g('livebar').classList.toggle('on',!on);if(on)setTimeout(()=>$g('g_e').focus(),50)}
 async function onSession(s){
-  session=s;showGate(!s);if(!s)return;
-  setSync('busy');
-  try{const {data}=await sb.from('auction_state').select('payload').eq('id',1).single();cloud=data&&data.payload}catch(e){}
-  if(!cloud||cloud.v!==2||activity())pushNow();else{setSync('ok');$g('lb_t').textContent='Connected · press Sync now to publish'}}
+  const run=++authRun;session=s;allow=false;cloudReadOK=false;adminStateReady=false;allowBackup=false;pushNow.confirmed=false;
+  if(!s){showGate(true);return}
+  showGate(false);setSync('busy','Loading cloud data');
+  try{
+    const [pub,priv]=await Promise.all([
+      sb.from('auction_state').select('payload,updated_at').eq('id',1).single(),
+      sb.from('auction_admin_state').select('payload,updated_at').eq('id',1).maybeSingle()
+    ]);
+    if(run!==authRun)return;
+    if(pub.error)throw new Error('Could not read viewer state: '+pub.error.message);
+    cloud=pub.data&&pub.data.payload;cloudUpdatedAt=pub.data&&pub.data.updated_at;cloudReadOK=!!pub.data;
+    if(priv.error)throw new Error('Could not read admin backup: '+priv.error.message);
+    if(priv.data&&priv.data.payload&&priv.data.payload.v===1&&priv.data.payload.state){
+      S=priv.data.payload.state;adminUpdatedAt=priv.data.updated_at;
+      try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+      render();
+    }else{
+      adminUpdatedAt=null;allowBackup=true;
+    }
+    adminStateReady=true;
+    setSync('ok');
+    $g('lb_t').textContent=priv.data?'Cloud backup loaded · review then Sync now':'First cloud backup not created · review then Sync now';
+  }catch(e){
+    if(run!==authRun)return;
+    cloudReadOK=false;adminStateReady=false;setSync('err',e.message||'Cloud read failed');
+  }
+}
+async function requestPublish(){
+  if(!session||!cloudReadOK||!adminStateReady){setSync('err','Cloud data is not ready. Reconnect and reload.');return}
+  if(!requestPublish.confirmed){
+    conf('Publish this browser to viewers?','This publishes the auction state currently open in this browser. The latest cloud version is protected against a simultaneous update. Make sure the player list and teams are correct.','Publish',async()=>{
+      requestPublish.confirmed=true;allow=true;allowBackup=true;
+      const backed=await backupNow();if(!backed){allow=false;return}
+      await pushNow();
+    });
+    return;
+  }
+  allow=true;allowBackup=true;
+  const backed=await backupNow();if(!backed){allow=false;return}
+  await pushNow();
+}
 async function login(){
   const e=$g('g_e').value.trim(),p=$g('g_p').value,x=$g('g_x'),b=$g('g_b');x.textContent='';
   if(!e||!p){x.textContent='Enter your email and password';return}
   b.disabled=true;b.textContent='Signing in…';
-  const {error}=await sb.auth.signInWithPassword({email:e,password:p});
-  b.disabled=false;b.textContent='Sign in';
-  if(error)x.textContent=error.message==='Invalid login credentials'?'Wrong email or password':error.message;
-  else $g('g_p').value=''}
+  try{
+    const {error}=await sb.auth.signInWithPassword({email:e,password:p});
+    if(error)x.textContent=error.message==='Invalid login credentials'?'Wrong email or password':error.message;
+    else $g('g_p').value='';
+  }catch(e){x.textContent=e.message||'Network error. Please try again.'}
+  finally{b.disabled=false;b.textContent='Sign in'}
+}
 $g('g_b').onclick=login;
 [$g('g_e'),$g('g_p')].forEach(i=>i.addEventListener('keydown',e=>{if(e.key==='Enter')login()}));
-$g('lb_o').onclick=async()=>{await sb.auth.signOut()};
-$g('lb_s').onclick=()=>{allow=true;pushNow();toast('Publishing to viewers…','ok')};
-$g('lb_c').onclick=()=>{LIVE.no=null;LIVE.spinning=false;pushNow();toast('Viewers now see “Waiting for next spin”','ok')};
-sb.auth.onAuthStateChange((ev,s)=>{if(ev==='SIGNED_IN'&&session&&s&&session.user.id===s.user.id){session=s;return}onSession(s)});
-sb.auth.getSession().then(({data})=>onSession(data.session));
+$g('lb_o').onclick=async()=>{try{const {error}=await sb.auth.signOut();if(error)setSync('err',error.message)}catch(e){setSync('err',e.message)}};
+$g('lb_s').onclick=requestPublish;
+$g('lb_c').onclick=async()=>{LIVE.no=null;LIVE.spinning=false;await requestPublish();toast('Clear-number request submitted','ok')};
+sb.auth.onAuthStateChange((ev,s)=>{
+  if(ev==='SIGNED_IN'||ev==='INITIAL_SESSION'||ev==='SIGNED_OUT')setTimeout(()=>onSession(s),0);
+  else if(ev==='TOKEN_REFRESHED')session=s;
+});
+sb.auth.getSession().then(({data,error})=>{if(error)throw error;return onSession(data.session)}).catch(e=>setSync('err',e.message||'Could not restore session'));
 showGate(true);
 })();
-</script>
-</body>
-</html>
